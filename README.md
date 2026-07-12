@@ -1,30 +1,36 @@
-# Star Attention: Efficient LLM Inference over Long Sequences
-## Extended with Statistical Cross-Attention Block Summaries
+# Pulsar Attention: Dropping the Anchor for Long-Context LLM Inference
 
-This repository contains code based on the paper [Star Attention: Efficient LLM Inference over Long Sequences](https://arxiv.org/abs/2411.17116), extended with **Statistical Cross-Attention** — a method that replaces the fixed anchor block with lightweight statistical block summaries to improve cross-block semantic awareness during parallel KV cache construction.
+> **Accepted at the ICML 2026 AdaptFM Workshop** (Resource-Adaptive Foundation Model Inference).
+
+This repository accompanies [*Dropping the Anchor: Statistical Context Summarization for Distributed Systems via Pulsar Attention*](https://openreview.net/forum?id=uCthChFfbe) by Aryan Sood and Shantanu Acharya.
+
+Pulsar Attention builds on [Star Attention](https://arxiv.org/abs/2411.17116) by replacing its static, content-blind anchor block with a 64-token attention-sink prefix and causal, content-aware summaries of earlier blocks. It uses Max-IDF to select contiguous chunks containing globally rare, task-relevant tokens while preserving local structure.
 
 The method operates in two phases:
-1. **Phase 1 - Context Encoding**: The context tokens are processed using blockwise-local attention. Each block is augmented with the top-scoring contiguous chunks from earlier blocks (selected via TF-IDF or BM25), providing global semantic hints while preserving parallelism.
-2. **Phase 2 - Query Processing and Token Generation**: The query and response tokens attend to all prior cached tokens through sequence-global attention (unchanged).
+1. **Phase 1 - statistical context encoding:** context is processed blockwise; each later block receives the sink prefix plus Max-IDF chunks from causally preceding blocks.
+2. **Phase 2 - global query encoding and generation:** query and response tokens attend over the distributed, non-overlapping block KV caches through Star Attention's online softmax merge.
 
 The method is **compatible with most Transformer-based LLMs trained with global attention, operating seamlessly out-of-the-box without additional training/finetuning.** Furthermore, it is **orthogonal to other optimization methods**, including Flash Attention and KV cache compression techniques, allowing for potential combined enhancements.
 
-This codebase contains the implementation of Star Attention in PyTorch using the [HuggingFace Transformers](https://github.com/huggingface/transformers) library, along with the code for launching inference with Star Attention on two benchmarks: RULER and BABILong.
+On RULER and BABILong with Llama-3.1-8B, the paper reports up to **3.3x lower Phase-1 per-GPU FLOPs** than Star Attention with the same final KV-cache footprint, and gains of up to **4.7 percentage points** over dense attention at contexts up to 128K tokens.
+
+This codebase implements Pulsar Attention in PyTorch using [HuggingFace Transformers](https://github.com/huggingface/transformers), with RULER, BABILong, and InfiniteBench evaluation workflows.
 
 ## Table of Contents
 1. [Setup Instructions](#setup-instructions)
    - [Dependencies](#dependencies)
    - [RULER Setup](#ruler-setup)
    - [Downloading Models](#downloading-models)
-2. [Statistical Cross-Attention](#statistical-cross-attention)
+2. [Pulsar Attention](#pulsar-attention)
    - [How It Works](#how-it-works)
    - [Configuration](#configuration)
    - [Overhead](#overhead)
-3. [Launching Inference with Star Attention](#launching-inference-with-star-attention)
+3. [Launching Inference](#launching-inference)
    - [RULER](#ruler)
    - [BABILong](#babilong)
+   - [InfiniteBench](#infinitebench)
    - [Running Inference on Custom Data](#running-inference-on-custom-data)
-4. [Two Phases of Star Attention](#two-phases-of-star-attention)
+4. [Two Phases of Pulsar Attention](#two-phases-of-pulsar-attention)
    - [Phase 1 - Context Encoding](#phase-1---context-encoding)
    - [Phase 2 - Query Processing and Token Generation](#phase-2---query-processing-and-token-generation)
 5. [Repository Structure](#repository-structure)
@@ -65,18 +71,18 @@ To download a model from HuggingFace, use the script: [`scripts/download_hf_mode
 
 *NOTE: For certain models, you might need to input the huggingface hub token from your account settings via the `--token` flag.*
 
-## Statistical Cross-Attention
+## Pulsar Attention
 
-Statistical Cross-Attention replaces the fixed anchor block with lightweight, non-neural summaries. During Phase 1, each block's context is augmented with the most informative contiguous chunks from earlier blocks, providing cross-block semantic awareness while preserving parallelism.
+Pulsar Attention replaces the fixed anchor block with a small attention-sink prefix and lightweight, non-neural statistical summaries. During Phase 1, each block is augmented only with summaries from earlier blocks, preserving causal structure and parallel blockwise encoding.
 
 ### How It Works
 
 Each block is divided into non-overlapping **fixed-size chunks** (default: 32 tokens each). Every chunk is scored as a unit using one of four heuristics:
 
-- **TF-IDF** (default): Computes mean per-token TF-IDF across the chunk, using corpus-level document frequencies computed over all blocks.
+- **Max-IDF** (paper default): Scores each chunk by the maximum IDF value of any token it contains. A single rare UUID, entity name, or needle can make a chunk informative.
+- **TF-IDF**: Computes mean per-token TF-IDF across the chunk, using corpus-level document frequencies computed over all blocks.
 - **BM25**: Scores each chunk using BM25 with `k1=1.2`, `b=0.75`, and average chunk length normalisation.
 - **Entropy**: Scores each chunk by `unique_token_count / chunk_len` — a vectorized proxy for lexical diversity. Chunks full of padding or repeated stop-words score near 0; entity-rich, information-dense chunks score near 1.
-- **Max-IDF**: Scores each chunk by the maximum IDF value of any token it contains. A single hyper-rare token (UUID, unusual name, NIAH needle) is sufficient to push the chunk to the top, even if the surrounding tokens are generic filler.
 
 The top `num_chunks` highest-scoring chunks per block are selected and returned **in positional order**, preserving natural language structure so the Transformer produces healthy K/V states. Each summary token retains its **original position ID** for RoPE compatibility.
 
@@ -107,9 +113,9 @@ The total number of summary tokens per block is `summary_chunks × chunk_size` (
 
 With `b=4096`, `num_chunks=4`, `chunk_size=32`, `m=16` blocks: each GPU processes at most `b + (m-1) × num_chunks × chunk_size = 4096 + 15 × 128 = 6016` tokens (for the last block). Summary computation is `O(block_size)` per block, negligible vs transformer compute.
 
-## Launching Inference with Star Attention
+## Launching Inference
 
-This repository contains code for launching inference with Star Attention on two benchmarks: RULER and BABILong. The instructions to run each of those benchmarks are shared in the following subsections.
+This repository contains launchers for RULER, BABILong, and InfiniteBench.
 
 ### RULER
 [ [Paper](https://arxiv.org/abs/2404.06654) | [GitHub](https://github.com/hsiehjackson/RULER) ]
@@ -164,6 +170,10 @@ $ python babilong/gather_results_babilong.py \
     -e <path_to_results_directory>
 ```
 
+### InfiniteBench
+
+The four-task Llama-3.1-8B Pulsar evaluation and resumable Modal launcher are documented in [infinitebench/README.md](infinitebench/README.md). It evaluates En.Sum, En.QA, En.MC, and Code.Debug with the paper configuration: 128K context, eight 16,384-token blocks, 64 Max-IDF chunks of 32 tokens per block, a 64-token sink, and sparse positions.
+
 ### Running Inference on Custom Data
 
 To run inference on your custom data, use the script: [`run_star_attn_inference.py`](run_star_attn_inference.py). The scripts takes in the input data in `.jsonl` format in which each line of jsonl should look like:
@@ -196,7 +206,7 @@ For more details on the script arguments, run:
 $ python run_star_attn_inference.py --help
 ```
 
-## Two Phases of Star Attention
+## Two Phases of Pulsar Attention
 
 Given a system with $H$ hosts and an input sample with context $c$ followed by query $q$, Star Attention operates in two phases:
 
@@ -274,11 +284,12 @@ Statistical-Cross-Attention/
 ## Citation
 ```
 @inproceedings{
-  acharya2025starattention,
-  title={Star Attention: Efficient {LLM} Inference over Long Sequences},
-  author={Shantanu Acharya and Fei Jia and Boris Ginsburg},
-  booktitle={Forty-second International Conference on Machine Learning (ICML)},
-  year={2025},
+  sood2026dropping,
+  title={Dropping the Anchor: Statistical Context Summarization for Distributed Systems via Pulsar Attention},
+  author={Aryan Sood and Shantanu Acharya},
+  booktitle={ICML 2026 Workshop on Resource-Adaptive Foundation Model Inference (AdaptFM)},
+  year={2026},
+  url={https://openreview.net/forum?id=uCthChFfbe}
 }
 ```
 

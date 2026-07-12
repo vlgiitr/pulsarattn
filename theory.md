@@ -1,8 +1,8 @@
-# Theory: Statistical Cross-Attention for Star Attention
+# Theory: Pulsar Attention
 
 ## Overview
 
-This document analyses every modification made to the [original Star Attention](https://arxiv.org/abs/2411.17116) codebase, the reasoning behind each change, and the theoretical justification for the statistical heuristics used. The original Star Attention uses a fixed **anchor block** (the first block of the context, duplicated across all GPUs) as a shared context prefix during Phase 1. Our modification replaces this static anchor with **lightweight, non-neural statistical block summaries** and introduces **attention sinks** as a complementary mechanism.
+This document explains the implementation of Pulsar Attention from [*Dropping the Anchor: Statistical Context Summarization for Distributed Systems via Pulsar Attention*](https://openreview.net/forum?id=uCthChFfbe), accepted at the ICML 2026 AdaptFM Workshop. Pulsar Attention modifies [Star Attention](https://arxiv.org/abs/2411.17116) by replacing its fixed anchor block with a small attention-sink prefix and lightweight, causal statistical summaries.
 
 ---
 
@@ -18,10 +18,10 @@ The anchor ensures all GPUs share a minimum overlapping context, which helps eac
 
 ### What We Changed
 
-We **removed the anchor block entirely**. The role of shared cross-block context is now served by two separate, more targeted mechanisms:
+Pulsar Attention removes the static anchor. The role of shared cross-block context is served by two targeted mechanisms:
 
 1. **Attention sinks** — a small, fixed-size prefix (default 64 tokens) from the very start of the sequence.
-2. **Statistical block summaries** — informationally-scored contiguous chunks from earlier blocks, prepended to each block.
+2. **Max-IDF block summaries** — informationally-scored contiguous chunks from earlier blocks, prepended causally to each later block.
 
 ### Why
 
@@ -79,7 +79,7 @@ Each block of $L$ tokens is divided into $\lceil L / \texttt{chunk\_size} \rceil
 
 ## 4. Statistical Heuristics — Theory and Reasoning
 
-### 4.1 TF-IDF (default)
+### 4.1 TF-IDF
 
 **Formula (per chunk)**:
 
@@ -121,7 +121,9 @@ This is the **type-token ratio** (TTR), a fast proxy for lexical diversity imple
 
 **When it works best**: Scenarios where the corpus is small (few blocks) and IDF estimates would be noisy, or when the goal is simply to select "dense" text regions.
 
-### 4.4 Max-IDF (Keyword / Needle Detection)
+### 4.4 Max-IDF (paper default)
+
+Pulsar Attention uses Max-IDF as its paper configuration. It selects chunks whose most globally rare token has the largest inverse document frequency, which is well suited to rare entities, identifiers, numbers, and retrieval needles. The paper uses a summary budget of 12.5% of each block; in the 128K eight-block evaluation this is 64 chunks of 32 tokens, or 2,048 summary tokens per block.
 
 **Formula (per chunk)**:
 

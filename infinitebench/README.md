@@ -1,6 +1,6 @@
 ## InfiniteBench Benchmark
 
-The code in this directory is adapted from the original [InfiniteBench repository](https://github.com/OpenBMB/InfiniteBench).
+The code in this directory is adapted from the original [InfiniteBench repository](https://github.com/OpenBMB/InfiniteBench) and evaluates the Pulsar Attention method described in [*Dropping the Anchor*](https://openreview.net/forum?id=uCthChFfbe), accepted at the ICML 2026 AdaptFM Workshop.
 
 ### Confirmed Llama 3.1 8B evaluation
 
