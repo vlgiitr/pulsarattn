@@ -45,6 +45,16 @@ from template import PROMPT_TEMPLATES
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(os.path.dirname(CURRENT_DIR))
 
+# Official sample counts for the four tasks evaluated by the Modal runner.
+# These let a fresh container reuse a complete prepared dataset on the mounted
+# Volume without first re-downloading the transient source JSONL file.
+OFFICIAL_SAMPLE_COUNTS = {
+    'longbook_sum_eng': 103,
+    'longbook_qa_eng': 351,
+    'longbook_choice_eng': 229,
+    'code_debug': 394,
+}
+
 
 def download_dataset(task_name, output_file):
     if not os.path.exists(output_file):
@@ -151,14 +161,20 @@ def get_answer(sample, task_name):
 
 
 def process_task_file(task_name, task_config, prompt_template, tokenizer, max_seq_length, output_dir):
-    source_file = os.path.join(CURRENT_DIR, 'task_files', f'{task_name}.jsonl')
-    download_dataset(task_name, source_file)
     output_file = os.path.join(output_dir, f'{task_name}.jsonl')
 
     num_output_samples = 0
     if os.path.exists(output_file) and os.path.getsize(output_file) > 0:
         with open(output_file) as f:
             num_output_samples = sum(1 for _ in f)
+
+    expected_samples = OFFICIAL_SAMPLE_COUNTS.get(task_name)
+    if expected_samples is not None and num_output_samples == expected_samples:
+        print(f'Using existing prepared {task_name} dataset ({num_output_samples} samples).')
+        return
+
+    source_file = os.path.join(CURRENT_DIR, 'task_files', f'{task_name}.jsonl')
+    download_dataset(task_name, source_file)
 
     with open(source_file) as fread:
         with open(output_file, 'a' if num_output_samples > 0 else 'w') as fout:
@@ -196,13 +212,19 @@ def process_task_file(task_name, task_config, prompt_template, tokenizer, max_se
             print('\n')
 
 
-def prepare_dataset(output_dir, tokenizer_path, tokenizer_type, max_seq_length, model_template_type):
+def prepare_dataset(output_dir, tokenizer_path, tokenizer_type, max_seq_length, model_template_type, tasks=None):
     start_time = time.time()
 
     prompt_template = PROMPT_TEMPLATES[model_template_type]['template']
     tokenizer = select_tokenizer(tokenizer_type, tokenizer_path)
 
-    for task, task_config in TASKS.items():
+    tasks = tasks or list(TASKS)
+    unknown_tasks = set(tasks) - set(TASKS)
+    if unknown_tasks:
+        raise ValueError(f'Unknown tasks: {sorted(unknown_tasks)}')
+
+    for task in tasks:
+        task_config = TASKS[task]
         print(f'Processing {task}...')
         process_task_file(task, task_config, prompt_template, tokenizer, max_seq_length, output_dir)
 
@@ -221,18 +243,27 @@ if __name__ == '__main__':
         help='max sequence length including all input tokens and generated tokens.',
     )
     parser.add_argument('--model_template_type', required=True, help='Options in `template.py`')
+    parser.add_argument(
+        '--tasks',
+        nargs='+',
+        choices=TASKS.keys(),
+        default=list(TASKS),
+        help='InfiniteBench tasks to prepare (default: all tasks).',
+    )
     args = parser.parse_args()
 
     assert (
         args.model_template_type in PROMPT_TEMPLATES
     ), f'{args.model_template_type} is not found in {PROMPT_TEMPLATES.keys()}'
 
-    if not os.path.exists(args.tokenizer_path):
-        raise FileNotFoundError(f'Tokenizer path {args.tokenizer_path} does not exist.')
-
     args.save_dir = os.path.join(args.save_dir, f'infinitebench_{args.model_template_type}_{args.max_seq_length}')
     os.makedirs(args.save_dir, exist_ok=True)
 
     prepare_dataset(
-        args.save_dir, args.tokenizer_path, args.tokenizer_type, args.max_seq_length, args.model_template_type
+        args.save_dir,
+        args.tokenizer_path,
+        args.tokenizer_type,
+        args.max_seq_length,
+        args.model_template_type,
+        args.tasks,
     )
